@@ -28,6 +28,10 @@ h1{font-size:21px;letter-spacing:1.2px;margin:0 0 10px}
 .errorbox h2{margin-top:0}.errorbox p{color:#526078;line-height:1.5}
 
 </style>
+
+<style id="disable-pull-to-refresh">
+html, body { overscroll-behavior-y: none; overscroll-behavior: none; }
+</style>
 </head>
 <body>
 <div id="app">
@@ -53,7 +57,7 @@ h1{font-size:21px;letter-spacing:1.2px;margin:0 0 10px}
 <script>
 (() => {
   // This is the same deployed Apps Script endpoint used by the Windows package.
-  const WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyw0lQg6q1v6EOSIA8QmV2Q6EDhCt5WUKpc_A_bYL0NbbU3bKEHkxgXE2sDdOyDUjDl0w/exec";
+  const WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzmu8VJkHHBAJmSz0s7d81h6B2VIVPB834fv1U0fK5PzxjR1htJmXBqFKtqeG7GnQRT2w/exec";
   const CACHE_KEY = "pancha_performance_drive_html_v1";
   const frame = document.getElementById("iframe");
   const loading = document.getElementById("loading");
@@ -67,19 +71,32 @@ h1{font-size:21px;letter-spacing:1.2px;margin:0 0 10px}
   function showHtml(source) {
     // Set a base URL so relative links in the Drive HTML have a predictable origin.
     const base = `<base href="${WEB_APP_URL}">`;
+    const pullRefreshGuard = `<style id="disable-pull-to-refresh">html,body{overscroll-behavior-y:none;overscroll-behavior:none}</style>`;
     const page = /<head[^>]*>/i.test(source)
-      ? source.replace(/<head([^>]*)>/i, `<head$1>${base}`)
-      : `<!doctype html><html><head><meta charset="utf-8">${base}</head><body>${source}</body></html>`;
+      ? source.replace(/<head([^>]*)>/i, `<head$1>${base}${pullRefreshGuard}`)
+      : `<!doctype html><html><head><meta charset="utf-8">${base}${pullRefreshGuard}</head><body>${source}</body></html>`;
     frame.srcdoc = page;
     hasContent = true;
     loading.style.display = "none";
     error.style.display = "none";
   }
 
+  // Use the saved copy ONLY when the device is offline / Drive cannot be reached.
+  function useSavedCopy(message) {
+    if (hasContent) return true; // already showing the saved copy
+    try {
+      const cached = localStorage.getItem(CACHE_KEY);
+      if (cached && cached.trim()) {
+        showHtml(cached);
+        status.textContent = "Offline — showing saved version";
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function showError(message) {
     if (hasContent) {
-      // Keep the cached page usable if the network refresh fails.
-      status.textContent = "Offline — showing saved version";
       loading.style.display = "none";
       error.style.display = "none";
       return;
@@ -93,6 +110,11 @@ h1{font-size:21px;letter-spacing:1.2px;margin:0 0 10px}
   function loadLatest() {
     const current = ++requestNumber;
     error.style.display = "none";
+    if (!navigator.onLine) {
+      // Device is offline: only now fall back to the last loaded HTML.
+      if (!useSavedCopy()) showError("You are offline and no saved version exists yet. Connect to the internet once to load the app.");
+      return;
+    }
     if (!hasContent) {
       loading.style.display = "flex";
       loadingText.textContent = "Loading the latest data from Drive…";
@@ -115,7 +137,8 @@ h1{font-size:21px;letter-spacing:1.2px;margin:0 0 10px}
       cleanup();
       if (current !== requestNumber) return;
       if (err) {
-        showError(err.message || String(err));
+        // Network failure / timeout: fall back to the saved copy if there is one.
+        if (!useSavedCopy()) showError(err.message || String(err));
         return;
       }
       if (!payload || payload.error) {
@@ -123,11 +146,11 @@ h1{font-size:21px;letter-spacing:1.2px;margin:0 0 10px}
         return;
       }
       if (typeof payload.html !== "string" || !payload.html.trim()) {
-        showError("Apps Script returned no HTML. Check that base.html exists in PANCHA%%_HTML.");
+        showError("Apps Script returned no HTML. Check that index.html (or index1.html) exists in PANCHA%%_HTML.");
         return;
       }
       if (payload.html.includes("This application was created by a Google Apps Script user")) {
-        showError("The endpoint returned the Apps Script wrapper instead of base.html. Deploy the updated Code.gs as a new version.");
+        showError("The endpoint returned the Apps Script wrapper instead of the Drive HTML. Deploy the updated Code.gs as a new version.");
         return;
       }
       try { localStorage.setItem(CACHE_KEY, payload.html); } catch (_) {}
@@ -145,16 +168,10 @@ h1{font-size:21px;letter-spacing:1.2px;margin:0 0 10px}
     document.head.appendChild(script);
   }
 
-  // Display the last successful page immediately, then refresh from Drive.
-  try {
-    const cached = localStorage.getItem(CACHE_KEY);
-    if (cached && cached.trim()) {
-      showHtml(cached);
-      status.textContent = "Showing saved version…";
-    }
-  } catch (_) {}
-
+  // On open: always fetch the latest HTML from Drive (saved copy is used only when offline).
   document.getElementById("retry").addEventListener("click", loadLatest);
+  // If the device comes back online while showing the saved copy, fetch the latest version.
+  window.addEventListener("online", () => { hasContent = false; loadLatest(); });
   loadLatest();
 })();
 </script>
